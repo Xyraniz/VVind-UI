@@ -16,7 +16,7 @@ local IsMobileDevice = UserInputService.TouchEnabled and not UserInputService.Mo
 local VVindUI = {}
 local Private = {}
 VVindUI.__index = VVindUI
-VVindUI.Version = "2.13.2-responsive.1"
+VVindUI.Version = "2.13.2-responsive.2"
 VVindUI.Flags = {}
 VVindUI.ConfigFlags = {}
 VVindUI.ConfigValidators = {}
@@ -2662,7 +2662,7 @@ function Private.MobileWindowSize(opts)
     local view, scale = Private.ViewportSize(), GetUIScale()
     if typeof(opts.MobileSize) == "UDim2" then return opts.MobileSize end
     local landscape = view.X >= view.Y
-    local width = math.min(view.X * (landscape and 0.78 or 0.94), 710 * scale)
+    local width = math.min(view.X * (landscape and 0.60 or 0.94), (landscape and 580 or 710) * scale)
     local height = math.min(view.Y * (landscape and 0.94 or 0.80), 510 * scale)
     return UDim2.fromOffset(math.floor(width / scale), math.floor(height / scale))
 end
@@ -3175,7 +3175,7 @@ function VVindUI:CreateWindow(opts)
         local logicalWidth = main.AbsoluteSize.X / GetUIScale()
         local m = compact and 8 or margin
         local sidebar = compact and (logicalWidth < 480 and 94 or 112) or 130
-        local top = compact and 42 or 58
+        local top = compact and 44 or 58
         local dockExtra = self._dock and (Private.DOCK_HEIGHT + 10) or 0
         topbar.Size = UDim2.new(1, 0, 0, compact and 38 or 52)
         controlsHolder.Position = UDim2.new(1, -m, 0.5, 0)
@@ -3198,9 +3198,9 @@ function VVindUI:CreateWindow(opts)
         end
         tabBar.Position = UDim2.fromOffset(m, top)
         tabBar.Size = UDim2.new(0, sidebar, 1, -(top + m + dockExtra))
-        tabBarLayout.Padding = UDim.new(0, compact and 2 or 4)
+        tabBarLayout.Padding = UDim.new(0, compact and 5 or 4)
         tabIndicatorLayer.Position, tabIndicatorLayer.Size = tabBar.Position, tabBar.Size
-        tabIndicator.Size = UDim2.new(1, 0, 0, compact and 27 or 34)
+        tabIndicator.Size = UDim2.new(1, 0, 0, compact and 30 or 34)
         divider.Position = UDim2.fromOffset(m + sidebar + (compact and 5 or 14), top)
         divider.Size = UDim2.new(0, 1, 1, -(top + m))
         local x = m + sidebar + (compact and 12 or 30)
@@ -7826,11 +7826,11 @@ function Window:AddTab(nameOrOpts)
     textLabel.Parent = row
     if opts.NameKey or opts.TitleKey then VVindUI:Localize(textLabel, opts.NameKey or opts.TitleKey) end
     Private.BindDensity(self, tabButton, function(compact)
-        tabButton.Size = UDim2.new(1, 0, 0, compact and 27 or 34)
-        rowPad.PaddingLeft, rowPad.PaddingRight = UDim.new(0, compact and 6 or 12), UDim.new(0, compact and 6 or 12)
-        rowLayout.Padding = UDim.new(0, compact and 6 or 10)
+        tabButton.Size = UDim2.new(1, 0, 0, compact and 30 or 34)
+        rowPad.PaddingLeft, rowPad.PaddingRight = UDim.new(0, compact and 8 or 12), UDim.new(0, compact and 8 or 12)
+        rowLayout.Padding = UDim.new(0, compact and 8 or 10)
         if iconLabel then iconLabel.Size = UDim2.fromOffset(compact and 14 or 16, compact and 14 or 16) end
-        textLabel.Size = UDim2.new(1, hasIcon and (compact and -20 or -26) or 0, 1, 0)
+        textLabel.Size = UDim2.new(1, hasIcon and (compact and -22 or -26) or 0, 1, 0)
         textLabel.TextSize = compact and 13 or 14
     end)
  
@@ -8912,8 +8912,8 @@ function Tab:AddSubTab(nameOrOpts)
             if w <= 0 then return end
             local compact = self._window._layoutMode == "Compact"
             local goal = {
-                Position = UDim2.fromOffset(math.round(relX), compact and 2 or 4),
-                Size = UDim2.fromOffset(math.round(w), compact and 27 or 32),
+                Position = UDim2.fromOffset(math.round(relX), compact and 3 or 4),
+                Size = UDim2.fromOffset(math.round(w), compact and 30 or 32),
                 BackgroundTransparency = 0.86,
             }
             if animated then
@@ -8926,15 +8926,15 @@ function Tab:AddSubTab(nameOrOpts)
         end
  
         Private.BindDensity(self._window, self._subTabHolder, function(compact)
-            local barHeight = compact and 31 or 40
+            local barHeight = compact and 36 or 40
             self._subTabHolder.Size = UDim2.new(1, -12, 0, barHeight)
-            self._subTabHolder.Position = UDim2.fromOffset(2, compact and 1 or 6)
+            self._subTabHolder.Position = UDim2.fromOffset(2, compact and 3 or 6)
             self._subTabIndicatorLayer.Position = self._subTabHolder.Position
             self._subTabIndicatorLayer.Size = self._subTabHolder.Size
-            self._subTabBody.Position = UDim2.fromOffset(2, compact and 38 or 56)
-            self._subTabBody.Size = UDim2.new(1, -4, 1, compact and -42 or -62)
-            self._subTabScrollTrack.Position = UDim2.new(0, 2, 0, compact and 33 or 48)
-            sl.Padding = UDim.new(0, compact and 3 or 6)
+            self._subTabBody.Position = UDim2.fromOffset(2, compact and 46 or 56)
+            self._subTabBody.Size = UDim2.new(1, -4, 1, compact and -50 or -62)
+            self._subTabScrollTrack.Position = UDim2.new(0, 2, 0, compact and 40 or 48)
+            sl.Padding = UDim.new(0, compact and 7 or 6)
             self._syncSubIndicator(false)
         end)
         jan:Add(self._subTabHolder:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
@@ -8996,12 +8996,12 @@ function Tab:AddSubTab(nameOrOpts)
     lbl.Parent = btn
     if opts.NameKey then VVindUI:Localize(lbl, opts.NameKey) end
     Private.BindDensity(self._window, btn, function(compact)
-        local h = compact and 27 or 32
+        local h = compact and 30 or 32
         btn.Size = UDim2.fromOffset(0, h)
         lbl.Size = UDim2.new(0, 0, 0, h)
         lbl.TextSize = compact and 12 or 13
-        bpad.PaddingLeft, bpad.PaddingRight = UDim.new(0, compact and 8 or 12), UDim.new(0, compact and 8 or 12)
-        bl.Padding = UDim.new(0, compact and 4 or 6)
+        bpad.PaddingLeft, bpad.PaddingRight = UDim.new(0, compact and 10 or 12), UDim.new(0, compact and 10 or 12)
+        bl.Padding = UDim.new(0, compact and 6 or 6)
         if ic then ic.Size = UDim2.fromOffset(compact and 14 or 16, compact and 14 or 16) end
     end)
  
