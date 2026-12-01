@@ -16,7 +16,7 @@ local IsMobileDevice = UserInputService.TouchEnabled and not UserInputService.Mo
 local VVindUI = {}
 local Private = {}
 VVindUI.__index = VVindUI
-VVindUI.Version = "2.13.2-responsive.2"
+VVindUI.Version = "2.13.2"
 VVindUI.Flags = {}
 VVindUI.ConfigFlags = {}
 VVindUI.ConfigValidators = {}
@@ -2652,9 +2652,20 @@ end
 
 function Private.MarkCompactCard(card, height, columnWidth, opts)
     card:SetAttribute("VVindCompactHeight", height)
-    if opts and opts.FullWidth ~= true and opts.Side ~= "full" and columnWidth then
+    if opts and opts.FullWidth ~= true and opts.Side ~= "full" and not (opts.Description and opts.Description ~= "") and columnWidth then
+        card:SetAttribute("VVindColumnMinimum", columnWidth)
         card:SetAttribute("VVindColumnWidth", columnWidth)
         if opts.Side == "left" or opts.Side == "right" then card:SetAttribute("VVindColumnSide", opts.Side) end
+    end
+end
+
+function Private.UpdateCardColumnWidth(card, title, left, reserve, size)
+    local minimum = card:GetAttribute("VVindColumnMinimum")
+    if not minimum then return end
+    local textWidth = MeasureText(title, size, 10000)
+    local required = math.max(minimum, math.ceil(textWidth + left + reserve + 6))
+    if card:GetAttribute("VVindColumnWidth") ~= required then
+        card:SetAttribute("VVindColumnWidth", required)
     end
 end
 
@@ -2766,11 +2777,18 @@ local function AddTitleDesc(card, x, rightReserve, title, description, baseHeigh
         local compactHeight = card:GetAttribute("VVindCompactHeight")
         local compact = compactHeight ~= nil and Private.Compact(card)
         local left = compact and (x == 14 and 8 or (x == 40 and 28 or x)) or x
-        local titleHeight, descHeight, spacing = compact and 15 or titleH, compact and 13 or descH, compact and 2 or gap
+        local titleHeight, descHeight, spacing = compact and 14 or titleH, compact and 13 or descH, compact and 2 or gap
         if math.abs(cardW - lastWidth) < 1 and reserve == lastReserve and lastCompact == compact then return end
         lastReserve, lastWidth, lastCompact = reserve, cardW, compact
         local avail = math.max(cardW - left - reserve, 1)
-        titleLabel.TextSize = compact and 13 or 14
+        titleLabel.TextSize = compact and 12 or 14
+        titleLabel.TextWrapped = compact
+        titleLabel.TextTruncate = compact and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd
+        if compact then
+            local _, measuredHeight = MeasureText(titleLabel.Text, 12, math.max(avail, 12))
+            titleHeight = math.max(titleHeight, measuredHeight)
+            Private.UpdateCardColumnWidth(card, titleLabel.Text, left, reserve, 12)
+        end
         titleLabel.Size = UDim2.new(1, -(left + reserve), 0, titleHeight)
         local realDescH = descHeight
         if hasDesc then
@@ -2780,7 +2798,7 @@ local function AddTitleDesc(card, x, rightReserve, title, description, baseHeigh
             descLabel.Size = UDim2.new(1, -(left + reserve), 0, realDescH)
         end
         local blockH = hasDesc and (titleHeight + spacing + realDescH) or titleHeight
-        local topPortion = math.max(compact and compactHeight or baseHeight, blockH + (compact and 8 or 18))
+        local topPortion = math.max(compact and compactHeight or baseHeight, blockH + (compact and 6 or 18))
         card.Size = UDim2.new(card.Size.X.Scale, card.Size.X.Offset, 0, topPortion + extraBottom)
         local top = math.floor((topPortion - blockH) / 2)
         titleLabel.Position = UDim2.fromOffset(left, top)
@@ -2788,6 +2806,7 @@ local function AddTitleDesc(card, x, rightReserve, title, description, baseHeigh
     end
  
     card:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+    titleLabel:GetPropertyChangedSignal("Text"):Connect(function() lastWidth = -1; relayout() end)
     if descLabel then
         descLabel:GetPropertyChangedSignal("Text"):Connect(function()
             lastWidth = -1
@@ -3174,7 +3193,7 @@ function VVindUI:CreateWindow(opts)
         local compact = self._layoutMode == "Compact"
         local logicalWidth = main.AbsoluteSize.X / GetUIScale()
         local m = compact and 8 or margin
-        local sidebar = compact and (logicalWidth < 480 and 94 or 112) or 130
+        local sidebar = compact and math.clamp(math.floor(logicalWidth * 0.225), 108, 122) or 130
         local top = compact and 44 or 58
         local dockExtra = self._dock and (Private.DOCK_HEIGHT + 10) or 0
         topbar.Size = UDim2.new(1, 0, 0, compact and 38 or 52)
@@ -3200,10 +3219,10 @@ function VVindUI:CreateWindow(opts)
         tabBar.Size = UDim2.new(0, sidebar, 1, -(top + m + dockExtra))
         tabBarLayout.Padding = UDim.new(0, compact and 5 or 4)
         tabIndicatorLayer.Position, tabIndicatorLayer.Size = tabBar.Position, tabBar.Size
-        tabIndicator.Size = UDim2.new(1, 0, 0, compact and 30 or 34)
+        tabIndicator.Size = UDim2.new(1, 0, 0, compact and 28 or 34)
         divider.Position = UDim2.fromOffset(m + sidebar + (compact and 5 or 14), top)
         divider.Size = UDim2.new(0, 1, 1, -(top + m))
-        local x = m + sidebar + (compact and 12 or 30)
+        local x = m + sidebar + (compact and 10 or 30)
         content.Position = UDim2.fromOffset(x, top)
         content.Size = UDim2.new(1, -x - m, 1, -(top + m))
         if self._dock then
@@ -7563,22 +7582,38 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
     local function remember(child)
         if not child:IsA("GuiObject") or child:GetAttribute("VVindLayoutRow") or entries[child] then return end
         serial += 1
-        local record = {serial = serial, order = child.LayoutOrder, connections = {}}
+        local record = {serial = serial, order = child.LayoutOrder, connections = {}, widths = {}}
         entries[child] = record
         local function changed() if not busy then schedule() end end
         for _, property in ipairs({"LayoutOrder", "Visible"}) do
             table.insert(record.connections, child:GetPropertyChangedSignal(property):Connect(function()
-                if property == "LayoutOrder" and not busy then record.order = child.LayoutOrder end
+                if property == "LayoutOrder" and not busy and child.LayoutOrder ~= record.assignedOrder then
+                    record.order = child.LayoutOrder
+                end
                 changed()
             end))
         end
         table.insert(record.connections, child:GetAttributeChangedSignal("VVindColumnWidth"):Connect(changed))
-        table.insert(record.connections, child.DescendantAdded:Connect(function() if child.Name == "Section" then changed() end end))
-        table.insert(record.connections, child.DescendantRemoving:Connect(function() if child.Name == "Section" then changed() end end))
+        if child.Name == "Section" then
+            local function watch(descendant)
+                if not descendant:IsA("GuiObject") or record.widths[descendant] then return end
+                local parent = descendant.Parent
+                if not parent or parent.Name ~= "Column1" or not parent.Parent or parent.Parent.Name ~= "SectionContent" then return end
+                record.widths[descendant] = descendant:GetAttributeChangedSignal("VVindColumnWidth"):Connect(changed)
+            end
+            for _, descendant in ipairs(child:GetDescendants()) do watch(descendant) end
+            table.insert(record.connections, child.DescendantAdded:Connect(function(descendant) watch(descendant); changed() end))
+            table.insert(record.connections, child.DescendantRemoving:Connect(function(descendant)
+                local connection = record.widths[descendant]
+                if connection then connection:Disconnect(); record.widths[descendant] = nil end
+                changed()
+            end))
+        end
         table.insert(record.connections, child.AncestryChanged:Connect(changed))
     end
     local function forget(child, record)
         for _, connection in ipairs(record.connections) do connection:Disconnect() end
+        for _, connection in pairs(record.widths) do connection:Disconnect() end
         entries[child] = nil
     end
     local function widthNeeded(child)
@@ -7596,6 +7631,9 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
                     count += 1
                 end
             end
+            local header = child:FindFirstChild("Header")
+            local title = header and header:FindFirstChildOfClass("TextLabel")
+            if title then width = math.max(width, MeasureText(title.Text, 11, 10000) + 38) end
             return count > 0 and width + 12 or nil
         end
         return child:GetAttribute("VVindColumnWidth")
@@ -7614,14 +7652,14 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
             return a.record.order < b.record.order
         end)
         local compact = window._layoutMode == "Compact"
-        local gap = compact and 3 or 8
-        local pad = compact and 6 or 12
+        local gap = compact and 4 or 8
+        local pad = compact and 7 or 12
         layout.Padding = UDim.new(0, gap)
         padding.PaddingRight = UDim.new(0, pad)
         padding.PaddingBottom = UDim.new(0, compact and 4 or 6)
         local width = page.AbsoluteSize.X / GetUIScale() - pad
-        local canSplit = compact and window._layoutColumns and opts.Columns ~= 1 and opts.Columns ~= false and width >= 408
-        local half = (width - 6) / 2
+        local canSplit = compact and window._layoutColumns and opts.Columns ~= 1 and opts.Columns ~= false and width >= 276
+        local half = (width - 8) / 2
         local plan, run, key = {}, nil, {compact and "C" or "L", canSplit and "2" or "1"}
         for _, item in ipairs(ordered) do
             local child = item.child
@@ -7639,9 +7677,13 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
         local nextSignature = table.concat(key, "|")
         if signature == nextSignature then return end
         signature, busy = nextSignature, true
+        local function setOrder(entry, order)
+            entry.record.assignedOrder = order
+            entry.child.LayoutOrder = order
+        end
         for _, item in ipairs(ordered) do
             if item.child.Parent ~= page then item.child.Parent = page end
-            item.child.LayoutOrder = item.record.order
+            setOrder(item, item.record.order)
         end
         for _, row in ipairs(rows) do row:Destroy() end
         table.clear(rows)
@@ -7651,11 +7693,11 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
             column.BackgroundTransparency = 1
             column.ZIndex = Z.Content
             column.AutomaticSize = Enum.AutomaticSize.Y
-            column.Size = UDim2.new(0.5, -3, 0, 0)
-            column.Position = UDim2.new((index - 1) * 0.5, (index - 1) * 3, 0, 0)
+            column.Size = UDim2.new(0.5, -4, 0, 0)
+            column.Position = UDim2.new((index - 1) * 0.5, (index - 1) * 4, 0, 0)
             column.Parent = row
             local list = Instance.new("UIListLayout")
-            list.Padding = UDim.new(0, 3)
+            list.Padding = UDim.new(0, 4)
             list.SortOrder = Enum.SortOrder.LayoutOrder
             list.Parent = column
             return column
@@ -7663,7 +7705,7 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
         for index, item in ipairs(plan) do
             if item.child or #item == 1 then
                 local entry = item.child and item or item[1]
-                entry.child.LayoutOrder = canSplit and index or entry.record.order
+                setOrder(entry, compact and index or entry.record.order)
             else
                 local row = Instance.new("Frame")
                 row.Name = "ResponsiveRow"
@@ -7679,7 +7721,7 @@ function Private.AttachResponsivePage(window, page, layout, padding, opts)
                 for i, entry in ipairs(item) do
                     local side = entry.child:GetAttribute("VVindColumnSide")
                     entry.child.Parent = side == "left" and left or side == "right" and right or (i % 2 == 1 and left or right)
-                    entry.child.LayoutOrder = i
+                    setOrder(entry, i)
                 end
             end
         end
@@ -7825,14 +7867,34 @@ function Window:AddTab(nameOrOpts)
     textLabel.ZIndex = Z.Content + 1
     textLabel.Parent = row
     if opts.NameKey or opts.TitleKey then VVindUI:Localize(textLabel, opts.NameKey or opts.TitleKey) end
+    local function fitTabLabel()
+        local compact = self._layoutMode == "Compact"
+        if not compact then
+            textLabel.TextSize = 14
+            textLabel.TextWrapped = false
+            textLabel.TextTruncate = Enum.TextTruncate.AtEnd
+            textLabel.Size = UDim2.new(1, hasIcon and -26 or 0, 1, 0)
+            return
+        end
+        local width = row.AbsoluteSize.X / GetUIScale() - 13 - (hasIcon and 20 or 0)
+        if lockBadge then width -= 8 end
+        width = math.max(1, math.floor(width))
+        local size = 12
+        while size > 10 and MeasureText(textLabel.Text, size, 10000) > width do size -= 1 end
+        textLabel.TextSize = size
+        textLabel.TextWrapped = MeasureText(textLabel.Text, size, 10000) > width
+        textLabel.TextTruncate = Enum.TextTruncate.None
+        textLabel.Size = UDim2.fromOffset(width, 28)
+    end
     Private.BindDensity(self, tabButton, function(compact)
-        tabButton.Size = UDim2.new(1, 0, 0, compact and 30 or 34)
-        rowPad.PaddingLeft, rowPad.PaddingRight = UDim.new(0, compact and 8 or 12), UDim.new(0, compact and 8 or 12)
-        rowLayout.Padding = UDim.new(0, compact and 8 or 10)
+        tabButton.Size = UDim2.new(1, 0, 0, compact and 28 or 34)
+        rowPad.PaddingLeft, rowPad.PaddingRight = UDim.new(0, compact and 7 or 12), UDim.new(0, compact and 6 or 12)
+        rowLayout.Padding = UDim.new(0, compact and 6 or 10)
         if iconLabel then iconLabel.Size = UDim2.fromOffset(compact and 14 or 16, compact and 14 or 16) end
-        textLabel.Size = UDim2.new(1, hasIcon and (compact and -22 or -26) or 0, 1, 0)
-        textLabel.TextSize = compact and 13 or 14
+        fitTabLabel()
     end)
+    jan:Add(row:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitTabLabel))
+    jan:Add(textLabel:GetPropertyChangedSignal("Text"):Connect(fitTabLabel))
  
     local pageGroup = Instance.new("CanvasGroup")
     pageGroup.Name = name .. "Group"
@@ -8901,6 +8963,24 @@ function Tab:AddSubTab(nameOrOpts)
         jan:Add(RunService.Heartbeat:Connect(self._updateSubTabScrollbar))
  
         self._subTabs = {}
+        function self._fitSubTabs()
+            if not self._subTabHolder or not self._subTabHolder.Parent then return end
+            local compact = self._window._layoutMode == "Compact"
+            local available = self._subTabHolder.AbsoluteSize.X / GetUIScale()
+            if available <= 0 then return end
+            local withIcons, withoutIcons = 0, 0
+            for _, tab in ipairs(self._subTabs) do
+                local width = MeasureText(tab.Label.Text, 11, 10000) + 14
+                withoutIcons += width
+                withIcons += width + (tab.Icon and 16 or 0)
+            end
+            local gaps = math.max(0, #self._subTabs - 1) * 6
+            local textOnly = compact and withIcons + gaps > available and withoutIcons + gaps <= available
+            for _, tab in ipairs(self._subTabs) do
+                if tab.Icon then tab.Icon.Visible = not textOnly end
+            end
+        end
+        jan:Add(self._subTabHolder:GetPropertyChangedSignal("AbsoluteSize"):Connect(self._fitSubTabs))
  
         function self._syncSubIndicator(animated)
             local sel = self._subTabs and self._subTabs[self.SelectedSubTab]
@@ -8912,8 +8992,8 @@ function Tab:AddSubTab(nameOrOpts)
             if w <= 0 then return end
             local compact = self._window._layoutMode == "Compact"
             local goal = {
-                Position = UDim2.fromOffset(math.round(relX), compact and 3 or 4),
-                Size = UDim2.fromOffset(math.round(w), compact and 30 or 32),
+                Position = UDim2.fromOffset(math.round(relX), compact and 2 or 4),
+                Size = UDim2.fromOffset(math.round(w), compact and 26 or 32),
                 BackgroundTransparency = 0.86,
             }
             if animated then
@@ -8926,15 +9006,17 @@ function Tab:AddSubTab(nameOrOpts)
         end
  
         Private.BindDensity(self._window, self._subTabHolder, function(compact)
-            local barHeight = compact and 36 or 40
+            local barHeight = compact and 30 or 40
             self._subTabHolder.Size = UDim2.new(1, -12, 0, barHeight)
             self._subTabHolder.Position = UDim2.fromOffset(2, compact and 3 or 6)
             self._subTabIndicatorLayer.Position = self._subTabHolder.Position
             self._subTabIndicatorLayer.Size = self._subTabHolder.Size
-            self._subTabBody.Position = UDim2.fromOffset(2, compact and 46 or 56)
-            self._subTabBody.Size = UDim2.new(1, -4, 1, compact and -50 or -62)
-            self._subTabScrollTrack.Position = UDim2.new(0, 2, 0, compact and 40 or 48)
-            sl.Padding = UDim.new(0, compact and 7 or 6)
+            self._subTabBody.Position = UDim2.fromOffset(2, compact and 39 or 56)
+            self._subTabBody.Size = UDim2.new(1, -4, 1, compact and -43 or -62)
+            self._subTabScrollTrack.Position = UDim2.new(0, 2, 0, compact and 34 or 48)
+            sl.Padding = UDim.new(0, compact and 6 or 6)
+            self._subTabScrollTrack.Size = UDim2.new(1, -12, 0, compact and 2 or 3)
+            self._fitSubTabs()
             self._syncSubIndicator(false)
         end)
         jan:Add(self._subTabHolder:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
@@ -8996,13 +9078,13 @@ function Tab:AddSubTab(nameOrOpts)
     lbl.Parent = btn
     if opts.NameKey then VVindUI:Localize(lbl, opts.NameKey) end
     Private.BindDensity(self._window, btn, function(compact)
-        local h = compact and 30 or 32
+        local h = compact and 26 or 32
         btn.Size = UDim2.fromOffset(0, h)
         lbl.Size = UDim2.new(0, 0, 0, h)
-        lbl.TextSize = compact and 12 or 13
-        bpad.PaddingLeft, bpad.PaddingRight = UDim.new(0, compact and 10 or 12), UDim.new(0, compact and 10 or 12)
-        bl.Padding = UDim.new(0, compact and 6 or 6)
-        if ic then ic.Size = UDim2.fromOffset(compact and 14 or 16, compact and 14 or 16) end
+        lbl.TextSize = compact and 11 or 13
+        bpad.PaddingLeft, bpad.PaddingRight = UDim.new(0, compact and 7 or 12), UDim.new(0, compact and 7 or 12)
+        bl.Padding = UDim.new(0, compact and 4 or 6)
+        if ic then ic.Size = UDim2.fromOffset(compact and 12 or 16, compact and 12 or 16) end
     end)
  
     local group = Instance.new("Frame")
@@ -9059,6 +9141,8 @@ function Tab:AddSubTab(nameOrOpts)
     }, Tab)
  
     self._subTabs[idx] = sub
+    jan:Add(lbl:GetPropertyChangedSignal("Text"):Connect(self._fitSubTabs))
+    self._fitSubTabs()
  
     jan:Add(btn:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
         if self.SelectedSubTab == idx then
@@ -9534,6 +9618,7 @@ function Tab:AddLabel(textOrOptions)
     label.Parent = self._page
     if opts.TextKey then VVindUI:Localize(label, opts.TextKey) end
     if typeof(opts.Color) == "Color3" then label:SetAttribute("VVindThemeColorExempt", true) end
+    Private.DensityProps(self._window, label, {TextSize = 13, Size = UDim2.new(1, 0, 0, 16)}, {TextSize = 11, Size = UDim2.new(1, 0, 0, 15)})
     local function set(value)
         if type(value) == "table" then
             if value.Text ~= nil then label.Text = tostring(value.Text) end
@@ -9736,13 +9821,13 @@ function Tab:AddSection(textOrOpts, maybeIcon)
         padding.PaddingTop = UDim.new(0, compact and 4 or 7)
         padding.PaddingBottom = UDim.new(0, compact and 5 or 9)
         padding.PaddingLeft, padding.PaddingRight = UDim.new(0, compact and 6 or 10), UDim.new(0, compact and 6 or 10)
-        holderLayout.Padding = UDim.new(0, compact and 3 or 7)
+        holderLayout.Padding = UDim.new(0, compact and 4 or 7)
         header.Size = UDim2.new(1, 0, 0, compact and 19 or 22)
         label.Position = UDim2.fromOffset(x, compact and 2 or 4)
         label.TextSize = compact and 11 or 12
         for _, column in ipairs(columns) do
             local list = column:FindFirstChildOfClass("UIListLayout")
-            if list then list.Padding = UDim.new(0, compact and 3 or 7) end
+            if list then list.Padding = UDim.new(0, compact and 4 or 7) end
         end
         if section.Collapsed then section:SetCollapsed(true) end
     end)
@@ -10461,10 +10546,10 @@ function Tab:AddButton(opts)
     local hasDesc = opts.Description and opts.Description ~= ""
     local height = hasDesc and 56 or 44
     local card = BaseCard(self._page, height)
-    Private.MarkCompactCard(card, 30 + (hasDesc and 16 or 0), 180, opts)
+    Private.MarkCompactCard(card, 26 + (hasDesc and 16 or 0), 112, opts)
  
     local textX = AddLeadingIcon(card, opts.Icon, height)
-    AddTitleDesc(card, textX, 44, opts.Text or "Button", opts.Description, height)
+    AddTitleDesc(card, textX, function() return Private.Compact(card) and 31 or 44 end, opts.Text or "Button", opts.Description, height)
     self._window:_RegisterSearchable(self, opts.Text or "Button", card)
  
     local chev = Instance.new("ImageLabel")
@@ -11386,10 +11471,10 @@ function Tab:AddToggle(opts)
     local hasDesc = opts.Description and opts.Description ~= ""
     local height = hasDesc and 56 or 44
     local card = BaseCard(self._page, height)
-    Private.MarkCompactCard(card, 30 + (hasDesc and 16 or 0), 180, opts)
+    Private.MarkCompactCard(card, 26 + (hasDesc and 16 or 0), 110, opts)
  
     local textX = AddLeadingIcon(card, opts.Icon, height)
-    AddTitleDesc(card, textX, function() return Private.Compact(card) and (opts.Settings and 66 or 47) or (opts.Settings and 94 or 66) end, opts.Text or "Toggle", opts.Description, height)
+    AddTitleDesc(card, textX, function() return Private.Compact(card) and (opts.Settings and 66 or 45) or (opts.Settings and 94 or 66) end, opts.Text or "Toggle", opts.Description, height)
     self._window:_RegisterSearchable(self, opts.Text or "Toggle", card)
  
     local switchBg = Instance.new("Frame")
@@ -11553,7 +11638,7 @@ function Tab:AddSlider(opts)
     local jan = self._janitor
  
     local card = BaseCard(self._page, hasDesc and 76 or 56)
-    Private.MarkCompactCard(card, hasDesc and 60 or 42, 205, opts)
+    Private.MarkCompactCard(card, hasDesc and 54 or 36, 145, opts)
     local textX = AddLeadingIcon(card, opts.Icon, 24)
     local leadingIcon = card:FindFirstChild("LeadingIcon")
     if leadingIcon then
@@ -11648,7 +11733,8 @@ function Tab:AddSlider(opts)
             lastW, lastCompact = w, compact
             local left = compact and (textX == 14 and 8 or 28) or textX
             local y = compact and 4 or 8
-            label.TextSize = compact and 13 or 14
+            label.TextSize = compact and 12 or 14
+            if compact then Private.UpdateCardColumnWidth(card, label.Text, left, 62, 12) end
             label.Position = UDim2.fromOffset(left, y)
             label.Size = UDim2.new(1, -(left + (compact and 62 or 76)), 0, 18)
             valueLabel.Position = UDim2.new(1, compact and -8 or -14, 0, y)
@@ -11656,17 +11742,19 @@ function Tab:AddSlider(opts)
             if leadingIcon then leadingIcon.AnchorPoint = Vector2.zero; leadingIcon.Position = UDim2.fromOffset(compact and 8 or 14, y + 1) end
             track.Position = UDim2.new(0, compact and 8 or 14, 1, compact and -14 or -20)
             track.Size = UDim2.new(1, compact and -16 or -28, 0, 6)
-            local height = compact and 42 or 56
+            local height = compact and 36 or 56
             if descLabel then
                 descLabel.TextSize = compact and 11 or 12
                 descLabel.Position = UDim2.fromOffset(left, y + 18)
                 descLabel.Size = UDim2.new(1, -(left + (compact and 8 or 14)), 0, 14)
                 local _, h = MeasureText(descLabel.Text, descLabel.TextSize, math.max(w - left - (compact and 8 or 14), 40))
-                height = math.max(compact and 60 or 76, y + 18 + h + (compact and 20 or 28))
+                descLabel.Size = UDim2.new(1, -(left + (compact and 8 or 14)), 0, math.max(14, h))
+                height = math.max(compact and 54 or 76, y + 18 + h + (compact and 16 or 28))
             end
             card.Size = UDim2.new(1, 0, 0, height)
         end
         card:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+        label:GetPropertyChangedSignal("Text"):Connect(function() lastW = -1; relayout() end)
         if descLabel then descLabel:GetPropertyChangedSignal("Text"):Connect(function() lastW = -1; relayout() end) end
         Private.BindDensity(nil, card, function() lastW = -1; relayout() end)
         task.defer(relayout)
@@ -11751,6 +11839,7 @@ function Tab:AddSlider(opts)
     hitBox.Size = UDim2.new(1, 8, 0, 26)
     hitBox.ZIndex = Z.Content + 4
     hitBox.Parent = track
+    Private.DensityProps(nil, hitBox, {Size = UDim2.new(1, 8, 0, 26)}, {Size = UDim2.new(1, 8, 0, 20)})
  
     jan:Add(hitBox.InputBegan:Connect(function(input)
         if input.UserInputType ~= Enum.UserInputType.MouseButton1
@@ -12261,7 +12350,7 @@ function Tab:AddDropdown(opts)
     end
  
     local card = BaseCard(self._page, height)
-    Private.MarkCompactCard(card, 32 + (hasDesc and 16 or 0), 230, opts)
+    Private.MarkCompactCard(card, 28 + (hasDesc and 16 or 0), 172, opts)
     local textX = AddLeadingIcon(card, opts.Icon, height)
  
     AddTitleDesc(card, textX, function() return Private.Compact(card) and 111 or 166 end, opts.Text or "Dropdown", opts.Description, height)
@@ -12663,7 +12752,7 @@ function Tab:AddTextbox(opts)
     local hasDesc = opts.Description and opts.Description ~= ""
     local height = hasDesc and 56 or 44
     local card = BaseCard(self._page, height)
-    Private.MarkCompactCard(card, 34 + (hasDesc and 16 or 0), nil, opts)
+    Private.MarkCompactCard(card, 30 + (hasDesc and 16 or 0), nil, opts)
  
     local textX = AddLeadingIcon(card, opts.Icon, height)
  
@@ -12716,8 +12805,10 @@ function Tab:AddTextbox(opts)
     local currentPillW = pillMinW
  
     local function resizePill(animated)
+        local compact = Private.Compact(card)
+        local pillHeight = compact and 22 or 26
         local sample = box.Text ~= "" and box.Text or box.PlaceholderText
-        local textW = MeasureText(sample, 13, 2000)
+        local textW = MeasureText(sample, compact and 12 or 13, 2000)
         local desiredW = iconGap + textW + rightPad
  
         local realCardW = card.AbsoluteSize.X > 0 and card.AbsoluteSize.X or 400
@@ -12725,21 +12816,25 @@ function Tab:AddTextbox(opts)
         local maxW = math.max(pillMinW, math.floor(cardW * 0.5))
         local targetW = math.clamp(desiredW, pillMinW, maxW)
  
-        if math.abs(targetW - currentPillW) < 1 then return end
+        if math.abs(targetW - currentPillW) < 1 and pill.Size.Y.Offset == pillHeight then return end
         currentPillW = targetW
         titleReserve = targetW + 26
         refreshTextLayout()
  
         if animated == false then
-            pill.Size = UDim2.fromOffset(targetW, 26)
+            pill.Size = UDim2.fromOffset(targetW, pillHeight)
         else
-            Tween(pill, { Size = UDim2.fromOffset(targetW, 26) }, 0.16,
+            Tween(pill, { Size = UDim2.fromOffset(targetW, pillHeight) }, 0.16,
                 Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
         end
     end
  
     box:GetPropertyChangedSignal("Text"):Connect(function() resizePill(true) end)
     card:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() resizePill(false) end)
+    Private.BindDensity(nil, pill, function(compact)
+        box.TextSize = compact and 12 or 13
+        resizePill(false)
+    end)
     task.defer(function() resizePill(false) end)
  
     box.Focused:Connect(function()
@@ -12836,7 +12931,7 @@ function Tab:AddColorPicker(opts)
     local jan = self._janitor
  
     local card = BaseCard(self._page, height)
-    Private.MarkCompactCard(card, 32 + (hasDesc and 16 or 0), 190, opts)
+    Private.MarkCompactCard(card, 28 + (hasDesc and 16 or 0), 110, opts)
     local textX = AddLeadingIcon(card, opts.Icon, height)
     AddTitleDesc(card, textX, function() return Private.Compact(card) and 37 or 52 end, opts.Text or "Color", opts.Description, height)
     self._window:_RegisterSearchable(self, opts.Text or "Color", card)
