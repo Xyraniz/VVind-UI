@@ -1275,12 +1275,15 @@ function Private.ViewportSize()
 	return cam and cam.ViewportSize or Vector2.new(1280, 720)
 end
  
-Private.UI_SCALE_BASELINE = IsMobileDevice and 380 or 720
-Private.UI_SCALE_MIN = IsMobileDevice and 1.0 or 0.75
-Private.UI_SCALE_MAX = IsMobileDevice and 1.5 or 1.35
+Private.UI_SCALE_BASELINE = IsMobileDevice and 460 or 720
+Private.UI_SCALE_MIN = IsMobileDevice and 0.65 or 0.75
+Private.UI_SCALE_MAX = IsMobileDevice and 1.0 or 1.35
  
 function Private.ComputeUIScale()
-	return SafeClamp(Private.ViewportSize().Y / Private.UI_SCALE_BASELINE, Private.UI_SCALE_MIN, Private.UI_SCALE_MAX)
+	local view = Private.ViewportSize()
+	local fit = view.Y / Private.UI_SCALE_BASELINE
+	if IsMobileDevice then fit = math.min((view.X - 12) / 620, (view.Y - 12) / Private.UI_SCALE_BASELINE) end
+	return SafeClamp(fit, Private.UI_SCALE_MIN, Private.UI_SCALE_MAX)
 end
  
 local GlobalScale = Instance.new("UIScale")
@@ -1297,9 +1300,14 @@ function Private.RefreshUIScale()
 end
  
 function Private.WatchCamera(cam)
+	if Private.CameraScaleConnection then Private.CameraScaleConnection:Disconnect(); Private.CameraScaleConnection = nil end
 	if not cam then return end
-	LibJanitor:Add(cam:GetPropertyChangedSignal("ViewportSize"):Connect(Private.RefreshUIScale))
+	Private.CameraScaleConnection = cam:GetPropertyChangedSignal("ViewportSize"):Connect(Private.RefreshUIScale)
 end
+LibJanitor:Add(function()
+	if Private.CameraScaleConnection then Private.CameraScaleConnection:Disconnect(); Private.CameraScaleConnection = nil end
+end)
+LibJanitor:Add(VVindUI._Root:GetPropertyChangedSignal("AbsoluteSize"):Connect(Private.RefreshUIScale))
  
 Private.WatchCamera(workspace.CurrentCamera)
 LibJanitor:Add(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
@@ -1314,6 +1322,7 @@ function VVindUI:SetScaleRange(minScale, maxScale)
 end
  
 local ActivePopupClose = nil
+Private.ActiveSettings = nil
  
 function Private.RegisterPopupOpen(closeFn)
 	if ActivePopupClose and ActivePopupClose ~= closeFn then
@@ -1336,6 +1345,7 @@ function Private.CloseAnyOpenPopup()
 		ActivePopupClose = nil
 		fn()
 	end
+	if Private.ActiveSettings then Private.ActiveSettings:Close() end
 end
  
 function Private.MakePopupBackdrop(onClose)
@@ -1346,7 +1356,7 @@ function Private.MakePopupBackdrop(onClose)
 	backdrop.BackgroundTransparency = 1
 	backdrop.BorderSizePixel = 0
 	backdrop.Size = UDim2.fromScale(1, 1)
-	backdrop.ZIndex = Z.Backdrop
+	backdrop.ZIndex = Private.ActiveSettings and (Z.Popup - 1) or Z.Backdrop
 	backdrop.Parent = VVindUI._Root
 	backdrop.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1359,8 +1369,14 @@ end
  
 LibJanitor:Add(UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
-	if input.KeyCode == Enum.KeyCode.Escape and ActivePopupClose then
-		Private.CloseAnyOpenPopup()
+	if input.KeyCode == Enum.KeyCode.Escape then
+		if ActivePopupClose then
+			local close = ActivePopupClose
+			ActivePopupClose = nil
+			close()
+		elseif Private.ActiveSettings then
+			Private.ActiveSettings:Close()
+		end
 	end
 end))
  
@@ -2569,10 +2585,9 @@ function Private.SetupResize(frame, handle, janitor, opts)
 		local delta = Vector2.new(input.Position.X, input.Position.Y) - startInput
 		local maxW = math.max(view.X - startTopLeft.X - 8, 100)
 		local maxH = math.max(view.Y - startTopLeft.Y - 8, 100)
-		local newW = SafeClamp(startSize.X + delta.X, math.min(minSize.X, maxW), maxW)
-		local newH = SafeClamp(startSize.Y + delta.Y, math.min(minSize.Y, maxH), maxH)
- 
 		local s = GetUIScale()
+		local newW = SafeClamp(startSize.X + delta.X, math.min(minSize.X * s, maxW), maxW)
+		local newH = SafeClamp(startSize.Y + delta.Y, math.min(minSize.Y * s, maxH), maxH)
 		frame.Size = UDim2.fromOffset(math.round(newW / s), math.round(newH / s))
  
 		local centerX = startTopLeft.X + newW / 2
@@ -2596,6 +2611,73 @@ end
  
 local DRAG_THRESHOLD = 6
  
+-- Layout density is local to a window. No flag, callback or game state is changed by a mode switch.
+function Private.LayoutWindow(instance)
+	local node = instance
+	while node do
+		local id = node:GetAttribute("VVindWindowId")
+		if id then
+			for _, window in ipairs(VVindUI._Windows) do
+				if window._id == id then return window end
+			end
+		end
+		node = node.Parent
+	end
+end
+
+function Private.Compact(instance)
+	local window = Private.LayoutWindow(instance)
+	return window ~= nil and window._layoutMode == "Compact"
+end
+
+function Private.BindDensity(window, instance, callback)
+	window = window or Private.LayoutWindow(instance)
+	if not window or not window._layoutBindings then callback(false); return end
+	local bindings = window._layoutBindings
+	local callbacks = bindings[instance]
+	if not callbacks then
+		callbacks = {}
+		bindings[instance] = callbacks
+		instance.Destroying:Connect(function() bindings[instance] = nil end)
+	end
+	table.insert(callbacks, callback)
+	callback(window._layoutMode == "Compact")
+end
+
+function Private.DensityProps(window, instance, classic, compact)
+	Private.BindDensity(window, instance, function(on)
+		for key, value in pairs(on and compact or classic) do instance[key] = value end
+	end)
+end
+
+function Private.MarkCompactCard(card, height, columnWidth, opts)
+	card:SetAttribute("VVindCompactHeight", height)
+	if opts and opts.FullWidth ~= true and opts.Side ~= "full" and not (opts.Description and opts.Description ~= "") and columnWidth then
+		card:SetAttribute("VVindColumnMinimum", columnWidth)
+		card:SetAttribute("VVindColumnWidth", columnWidth)
+		if opts.Side == "left" or opts.Side == "right" then card:SetAttribute("VVindColumnSide", opts.Side) end
+	end
+end
+
+function Private.UpdateCardColumnWidth(card, title, left, reserve, size)
+	local minimum = card:GetAttribute("VVindColumnMinimum")
+	if not minimum then return end
+	local textWidth = MeasureText(title, size, 10000)
+	local required = math.max(minimum, math.ceil(textWidth + left + reserve + 6))
+	if card:GetAttribute("VVindColumnWidth") ~= required then
+		card:SetAttribute("VVindColumnWidth", required)
+	end
+end
+
+function Private.MobileWindowSize(opts)
+	local view, scale = Private.ViewportSize(), GetUIScale()
+	if typeof(opts.MobileSize) == "UDim2" then return opts.MobileSize end
+	local landscape = view.X >= view.Y
+	local width = math.min(view.X * (landscape and 0.60 or 0.94), (landscape and 580 or 710) * scale)
+	local height = math.min(view.Y * (landscape and 0.94 or 0.80), 510 * scale)
+	return UDim2.fromOffset(math.floor(width / scale), math.floor(height / scale))
+end
+
 local function BaseCard(parent, height)
 	local windowId, interfaceTransparency
 	local ancestor = parent
@@ -2639,6 +2721,10 @@ local function AddLeadingIcon(card, icon, height)
 	img.Position = UDim2.new(0, 14, 0.5, 0)
 	img.ZIndex = Z.Content + 1
 	img.Parent = card
+	if card:GetAttribute("VVindCompactHeight") then
+		Private.DensityProps(nil, img, {Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 14, 0.5, 0)},
+			{Size = UDim2.fromOffset(14, 14), Position = UDim2.new(0, 8, 0.5, 0)})
+	end
 	return 14 + 16 + 10, img
 end
  
@@ -2682,42 +2768,52 @@ local function AddTitleDesc(card, x, rightReserve, title, description, baseHeigh
  
 	local lastWidth = -1
 	local lastReserve = -1
+	local lastCompact = nil
  
 	local function relayout()
 		local cardW = card.AbsoluteSize.X / GetUIScale()
 		if cardW <= 0 then return end
 		local reserve = type(rightReserve) == "function" and rightReserve() or rightReserve
-		if math.abs(cardW - lastWidth) < 1 and reserve == lastReserve then return end
-		lastReserve = reserve
-		titleLabel.Size = UDim2.new(1, -(x + reserve), 0, titleH)
-		lastWidth = cardW
- 
-		local avail = math.max(cardW - x - reserve, 1)
-		local realDescH = descH
-		if hasDesc then
-			local _, h = MeasureText(descLabel.Text, 12, avail)
-			realDescH = math.max(descH, h)
-			descLabel.Size = UDim2.new(1, -(x + (type(rightReserve) == "function" and rightReserve() or rightReserve)), 0, realDescH)
+		local compactHeight = card:GetAttribute("VVindCompactHeight")
+		local compact = compactHeight ~= nil and Private.Compact(card)
+		local left = compact and (x == 14 and 8 or (x == 40 and 28 or x)) or x
+		local titleHeight, descHeight, spacing = compact and 14 or titleH, compact and 13 or descH, compact and 2 or gap
+		if math.abs(cardW - lastWidth) < 1 and reserve == lastReserve and lastCompact == compact then return end
+		lastReserve, lastWidth, lastCompact = reserve, cardW, compact
+		local avail = math.max(cardW - left - reserve, 1)
+		titleLabel.TextSize = compact and 12 or 14
+		titleLabel.TextWrapped = compact
+		titleLabel.TextTruncate = compact and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd
+		if compact then
+			local _, measuredHeight = MeasureText(titleLabel.Text, 12, math.max(avail, 12))
+			titleHeight = math.max(titleHeight, measuredHeight)
+			Private.UpdateCardColumnWidth(card, titleLabel.Text, left, reserve, 12)
 		end
- 
-		local blockH = hasDesc and (titleH + gap + realDescH) or titleH
-		local topPortion = math.max(baseHeight, blockH + 18)
-		card.Size = UDim2.new(1, 0, 0, topPortion + extraBottom)
- 
+		titleLabel.Size = UDim2.new(1, -(left + reserve), 0, titleHeight)
+		local realDescH = descHeight
+		if hasDesc then
+			descLabel.TextSize = compact and 11 or 12
+			local _, h = MeasureText(descLabel.Text, descLabel.TextSize, avail)
+			realDescH = math.max(descHeight, h)
+			descLabel.Size = UDim2.new(1, -(left + reserve), 0, realDescH)
+		end
+		local blockH = hasDesc and (titleHeight + spacing + realDescH) or titleHeight
+		local topPortion = math.max(compact and compactHeight or baseHeight, blockH + (compact and 6 or 18))
+		card.Size = UDim2.new(card.Size.X.Scale, card.Size.X.Offset, 0, topPortion + extraBottom)
 		local top = math.floor((topPortion - blockH) / 2)
-		titleLabel.Position = UDim2.fromOffset(x, top)
-		if hasDesc then
-			descLabel.Position = UDim2.fromOffset(x, top + titleH + gap)
-		end
+		titleLabel.Position = UDim2.fromOffset(left, top)
+		if hasDesc then descLabel.Position = UDim2.fromOffset(left, top + titleHeight + spacing) end
 	end
  
 	card:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+	titleLabel:GetPropertyChangedSignal("Text"):Connect(function() lastWidth = -1; relayout() end)
 	if descLabel then
 		descLabel:GetPropertyChangedSignal("Text"):Connect(function()
 			lastWidth = -1
 			relayout()
 		end)
 	end
+	if card:GetAttribute("VVindCompactHeight") then Private.BindDensity(nil, card, function() lastWidth = -1; relayout() end) end
 	task.defer(relayout)
  
 	return titleLabel, descLabel, relayout
@@ -2796,15 +2892,9 @@ function VVindUI:CreateWindow(opts)
 	if self.LoadAutoConfig then self:LoadAutoConfig() end
 	local size = opts.Size or UDim2.fromOffset(605, 405)
  
-	if IsMobileDevice then
-		-- Landscape layout: use the available height instead of flattening the window.
-		local vp = Private.ViewportSize()
-		local s = GetUIScale()
-		size = UDim2.fromOffset(
-			math.floor((vp.X / s) * 0.64),
-			math.floor((vp.Y / s) * 0.96)
-		)
-	end
+	if IsMobileDevice then size = Private.MobileWindowSize(opts) end
+	local layoutMode = opts.LayoutMode or opts.Density or (IsMobileDevice and "Compact" or "Classic")
+	layoutMode = string.lower(tostring(layoutMode)) == "compact" and "Compact" or "Classic"
 	local margin = VVindUI.Theme.Margin
  
 	local root = VVindUI._Root
@@ -2879,7 +2969,7 @@ function VVindUI:CreateWindow(opts)
 	controlsHolder.Name = "WindowControls"
 	controlsHolder.AnchorPoint = Vector2.new(1, 0.5)
 	controlsHolder.Position = UDim2.new(1, -margin, 0.5, 0)
-	controlsHolder.Size = UDim2.fromOffset(120, 26)
+	controlsHolder.Size = UDim2.fromOffset(150, 26)
 	controlsHolder.BackgroundTransparency = 1
 	controlsHolder.ZIndex = Z.Content + 1
 	controlsHolder.Parent = topbar
@@ -2927,13 +3017,14 @@ function VVindUI:CreateWindow(opts)
 		return btn
 	end
  
+	local densityBtn = addControl("Lucide:layout-grid", "LayoutModeButton", 0)
 	local searchBtn = addControl("search",   "SearchButton",     1)
 	local minBtn    = addControl("minus",    "MinimizeButton",   2)
 	local fullBtn   = addControl("maximize", "FullscreenButton", 3)
 	local closeBtn  = addControl("x",        "CloseButton",      4)
  
 	local titleStartX  = margin + 5
-	local titleTextPad = 146
+	local titleTextPad = 176
  
 	local hasIcon = opts.Icon and opts.Icon ~= ""
 	if hasIcon then
@@ -3066,6 +3157,10 @@ function VVindUI:CreateWindow(opts)
  
 	local self = setmetatable({
 		_id             = windowId,
+		_layoutMode     = layoutMode,
+		_layoutBindings = {},
+		_responsivePages = {},
+		_layoutColumns = opts.Columns ~= false and opts.Columns ~= 1,
 		_gui            = main,
 		_backgroundImage = main,
 		_shadow         = shadow,
@@ -3093,6 +3188,75 @@ function VVindUI:CreateWindow(opts)
 	}, Window)
  
 	table.insert(VVindUI._Windows, self)
+	local function refreshChrome()
+		if self._destroyed then return end
+		local compact = self._layoutMode == "Compact"
+		local logicalWidth = main.AbsoluteSize.X / GetUIScale()
+		local m = compact and 8 or margin
+		local sidebar = compact and math.clamp(math.floor(logicalWidth * 0.225), 108, 122) or 130
+		local top = compact and 44 or 58
+		local dockExtra = self._dock and (Private.DOCK_HEIGHT + 10) or 0
+		topbar.Size = UDim2.new(1, 0, 0, compact and 38 or 52)
+		controlsHolder.Position = UDim2.new(1, -m, 0.5, 0)
+		controlsHolder.Size = UDim2.fromOffset(compact and 126 or 150, 26)
+		controlsLayout.Padding = UDim.new(0, compact and 2 or 4)
+		for _, button in ipairs(controlsHolder:GetChildren()) do
+			if button:IsA("TextButton") then button.Size = UDim2.fromOffset(compact and 23 or 26, compact and 26 or 26) end
+		end
+		local left = m + 5 + (hasIcon and 28 or 0)
+		local right = compact and 138 or 176
+		titleLabel.Position = UDim2.fromOffset(left, subLabel and (compact and 3 or 8) or (compact and 9 or 16))
+		titleLabel.Size = UDim2.new(1, -left - right, 0, 20)
+		titleLabel.TextSize = compact and 15 or 16
+		local icon = topbar:FindFirstChild("WindowIcon")
+		if icon then icon.Position = UDim2.new(0, m + 5, 0.5, 0) end
+		if subLabel then
+			subLabel.Position = UDim2.fromOffset(left, compact and 21 or 28)
+			subLabel.Size = UDim2.new(1, -left - right, 0, 14)
+			subLabel.TextSize = compact and 11 or 13
+		end
+		tabBar.Position = UDim2.fromOffset(m, top)
+		tabBar.Size = UDim2.new(0, sidebar, 1, -(top + m + dockExtra))
+		tabBarLayout.Padding = UDim.new(0, compact and 5 or 4)
+		tabIndicatorLayer.Position, tabIndicatorLayer.Size = tabBar.Position, tabBar.Size
+		tabIndicator.Size = UDim2.new(1, 0, 0, compact and 28 or 34)
+		divider.Position = UDim2.fromOffset(m + sidebar + (compact and 5 or 14), top)
+		divider.Size = UDim2.new(0, 1, 1, -(top + m))
+		local x = m + sidebar + (compact and 10 or 30)
+		content.Position = UDim2.fromOffset(x, top)
+		content.Size = UDim2.new(1, -x - m, 1, -(top + m))
+		if self._dock then
+			self._dock.Position = UDim2.new(0, m, 1, -m)
+			self._dock.Size = UDim2.new(0, sidebar, 0, Private.DOCK_HEIGHT)
+		end
+	end
+	self._refreshChrome = refreshChrome
+	refreshChrome()
+	jan:Add(main:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshChrome))
+	jan:Add(densityBtn.Activated:Connect(function()
+		self:SetLayoutMode(self._layoutMode == "Compact" and "Classic" or "Compact")
+	end))
+	if IsMobileDevice then
+		self._autoMobileSize = true
+		local queued = false
+		local function fitViewport()
+			if queued then return end
+			queued = true
+			task.defer(function()
+				queued = false
+				if self._destroyed or not self._autoMobileSize then return end
+				local fitted = Private.MobileWindowSize(opts)
+				self._normalSize = fitted
+				if not self._fullscreen then
+					self._sizeBeforeMinimize = fitted
+					if self._state == "open" and not self._busy then main.Size = fitted end
+				end
+				if self._drag then self._drag.Sync() end
+			end)
+		end
+		jan:Add(GlobalScale:GetPropertyChangedSignal("Scale"):Connect(fitViewport))
+		jan:Add(root:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitViewport))
+	end
  
 	if opts.Draggable ~= false then
 		self._drag = Private.SetupSmoothDrag(main, topbar, jan)
@@ -3109,6 +3273,7 @@ function VVindUI:CreateWindow(opts)
 			OnResize = function(newSize, finished)
 				if self._fullscreen then return end
 				if finished then
+					self._autoMobileSize = false
 					self._normalSize = newSize
 					self._sizeBeforeMinimize = newSize
 				end
@@ -3368,6 +3533,39 @@ function Window:Destroy()
 	end)
 end
  
+function Window:GetLayoutMode()
+	return self._layoutMode
+end
+
+function Window:SetLayoutMode(mode)
+	if self._destroyed then return false end
+	mode = string.lower(tostring(mode))
+	if mode ~= "compact" and mode ~= "classic" then return false end
+	local nextMode = mode == "compact" and "Compact" or "Classic"
+	if self._layoutMode == nextMode then return true end
+	Private.CloseAnyOpenPopup()
+	self._layoutMode = nextMode
+	if self._refreshChrome then self._refreshChrome() end
+	for instance, callbacks in pairs(self._layoutBindings) do
+		for _, callback in ipairs(callbacks) do
+			local ok, err = pcall(callback, nextMode == "Compact")
+			if not ok then warn("[VVindUI] Layout: " .. tostring(err)) end
+		end
+	end
+	for _, refresh in pairs(self._responsivePages) do refresh() end
+	return true
+end
+
+function Window:SetLayoutColumns(enabled)
+	self._layoutColumns = enabled ~= false and enabled ~= 1
+	for _, refresh in pairs(self._responsivePages) do refresh() end
+end
+
+function Window:AddLayoutSettings(tab)
+	return tab:AddDropdown({Text = "Layout Mode", Options = {"Compact", "Classic"}, Default = self:GetLayoutMode(),
+		Callback = function(value) self:SetLayoutMode(value) end})
+end
+
 function Window:Toggle()
 	if self._destroyed or self._busy then return end
 	if self._state == "open" then
@@ -3507,6 +3705,7 @@ function Window:AddDockButton(opts)
 		dockLayout.Parent = dock
  
 		self._dock = dock
+		if self._refreshChrome then self._refreshChrome() end
 	end
  
 	local btn = Instance.new("TextButton")
@@ -7370,6 +7569,191 @@ Private.TRANSITION_EXIT  = 0.18
 Private.TRANSITION_GAP   = 0.08
 Private.TRANSITION_ENTER = 0.32
  
+-- Each eligible run is placed in two independently sized columns. Wide controls remain in the page list.
+-- The page keeps one vertical scroll position so search, section headers and wide cards stay reachable.
+function Private.AttachResponsivePage(window, page, layout, padding, opts)
+	if not window or not window._responsivePages then return end
+	local jan = Janitor.new()
+	window._janitor:Add(jan)
+	local entries, rows = {}, {}
+	local serial, busy, queued, stopped = 0, false, false, false
+	local signature = nil
+	local function schedule() end
+	local function remember(child)
+		if not child:IsA("GuiObject") or child:GetAttribute("VVindLayoutRow") or entries[child] then return end
+		serial += 1
+		local record = {serial = serial, order = child.LayoutOrder, connections = {}, widths = {}}
+		entries[child] = record
+		local function changed() if not busy then schedule() end end
+		for _, property in ipairs({"LayoutOrder", "Visible"}) do
+			table.insert(record.connections, child:GetPropertyChangedSignal(property):Connect(function()
+				if property == "LayoutOrder" and not busy and child.LayoutOrder ~= record.assignedOrder then
+					record.order = child.LayoutOrder
+				end
+				changed()
+			end))
+		end
+		table.insert(record.connections, child:GetAttributeChangedSignal("VVindColumnWidth"):Connect(changed))
+		if child.Name == "Section" then
+			local function watch(descendant)
+				if not descendant:IsA("GuiObject") or record.widths[descendant] then return end
+				local parent = descendant.Parent
+				if not parent or parent.Name ~= "Column1" or not parent.Parent or parent.Parent.Name ~= "SectionContent" then return end
+				record.widths[descendant] = descendant:GetAttributeChangedSignal("VVindColumnWidth"):Connect(changed)
+			end
+			for _, descendant in ipairs(child:GetDescendants()) do watch(descendant) end
+			table.insert(record.connections, child.DescendantAdded:Connect(function(descendant) watch(descendant); changed() end))
+			table.insert(record.connections, child.DescendantRemoving:Connect(function(descendant)
+				local connection = record.widths[descendant]
+				if connection then connection:Disconnect(); record.widths[descendant] = nil end
+				changed()
+			end))
+		end
+		table.insert(record.connections, child.AncestryChanged:Connect(changed))
+	end
+	local function forget(child, record)
+		for _, connection in ipairs(record.connections) do connection:Disconnect() end
+		for _, connection in pairs(record.widths) do connection:Disconnect() end
+		entries[child] = nil
+	end
+	local function widthNeeded(child)
+		if child:GetAttribute("VVindFullWidth") then return nil end
+		if child.Name == "Section" then
+			local body = child:FindFirstChild("SectionContent")
+			local column = body and body:FindFirstChild("Column1")
+			if not column or body:FindFirstChild("Column2") then return nil end
+			local count, width = 0, 0
+			for _, control in ipairs(column:GetChildren()) do
+				if control:IsA("GuiObject") then
+					local required = control:GetAttribute("VVindColumnWidth")
+					if not required then return nil end
+					width = math.max(width, required)
+					count += 1
+				end
+			end
+			local header = child:FindFirstChild("Header")
+			local title = header and header:FindFirstChildOfClass("TextLabel")
+			if title then width = math.max(width, MeasureText(title.Text, 11, 10000) + 38) end
+			return count > 0 and width + 12 or nil
+		end
+		return child:GetAttribute("VVindColumnWidth")
+	end
+	local function refresh()
+		queued = false
+		if stopped or busy or not page.Parent or not layout.Parent then return end
+		for child, record in pairs(entries) do
+			if not child:IsDescendantOf(page) then forget(child, record) end
+		end
+		for _, child in ipairs(page:GetChildren()) do remember(child) end
+		local ordered = {}
+		for child, record in pairs(entries) do table.insert(ordered, {child = child, record = record}) end
+		table.sort(ordered, function(a, b)
+			if a.record.order == b.record.order then return a.record.serial < b.record.serial end
+			return a.record.order < b.record.order
+		end)
+		local compact = window._layoutMode == "Compact"
+		local gap = compact and 4 or 8
+		local pad = compact and 7 or 12
+		layout.Padding = UDim.new(0, gap)
+		padding.PaddingRight = UDim.new(0, pad)
+		padding.PaddingBottom = UDim.new(0, compact and 4 or 6)
+		local width = page.AbsoluteSize.X / GetUIScale() - pad
+		local canSplit = compact and window._layoutColumns and opts.Columns ~= 1 and opts.Columns ~= false and width >= 276
+		local half = (width - 8) / 2
+		local plan, run, key = {}, nil, {compact and "C" or "L", canSplit and "2" or "1"}
+		for _, item in ipairs(ordered) do
+			local child = item.child
+			local required = widthNeeded(child)
+			local split = canSplit and required and required <= half and child.Visible
+			table.insert(key, tostring(item.record.serial) .. (split and "s" or "f") .. ":" .. tostring(item.record.order))
+			if split then
+				if not run then run = {}; table.insert(plan, run) end
+				table.insert(run, item)
+			else
+				run = nil
+				table.insert(plan, item)
+			end
+		end
+		local nextSignature = table.concat(key, "|")
+		if signature == nextSignature then return end
+		signature, busy = nextSignature, true
+		local function setOrder(entry, order)
+			entry.record.assignedOrder = order
+			entry.child.LayoutOrder = order
+		end
+		for _, item in ipairs(ordered) do
+			if item.child.Parent ~= page then item.child.Parent = page end
+			setOrder(item, item.record.order)
+		end
+		for _, row in ipairs(rows) do row:Destroy() end
+		table.clear(rows)
+		local function makeColumn(row, index)
+			local column = Instance.new("Frame")
+			column.Name = "ResponsiveColumn" .. index
+			column.BackgroundTransparency = 1
+			column.ZIndex = Z.Content
+			column.AutomaticSize = Enum.AutomaticSize.Y
+			column.Size = UDim2.new(0.5, -4, 0, 0)
+			column.Position = UDim2.new((index - 1) * 0.5, (index - 1) * 4, 0, 0)
+			column.Parent = row
+			local list = Instance.new("UIListLayout")
+			list.Padding = UDim.new(0, 4)
+			list.SortOrder = Enum.SortOrder.LayoutOrder
+			list.Parent = column
+			return column
+		end
+		for index, item in ipairs(plan) do
+			if item.child or #item == 1 then
+				local entry = item.child and item or item[1]
+				setOrder(entry, compact and index or entry.record.order)
+			else
+				local row = Instance.new("Frame")
+				row.Name = "ResponsiveRow"
+				row:SetAttribute("VVindLayoutRow", true)
+				row.BackgroundTransparency = 1
+				row.ZIndex = Z.Content
+				row.AutomaticSize = Enum.AutomaticSize.Y
+				row.Size = UDim2.new(1, 0, 0, 0)
+				row.LayoutOrder = index
+				row.Parent = page
+				table.insert(rows, row)
+				local left, right = makeColumn(row, 1), makeColumn(row, 2)
+				for i, entry in ipairs(item) do
+					local side = entry.child:GetAttribute("VVindColumnSide")
+					entry.child.Parent = side == "left" and left or side == "right" and right or (i % 2 == 1 and left or right)
+					setOrder(entry, i)
+				end
+			end
+		end
+		busy = false
+	end
+	schedule = function()
+		if stopped or busy or queued then return end
+		queued = true
+		task.defer(refresh)
+	end
+	local function stop()
+		if stopped then return end
+		stopped = true
+		window._responsivePages[page] = nil
+		for child, record in pairs(entries) do forget(child, record) end
+		jan:Destroy()
+	end
+	jan:Add(page.ChildAdded:Connect(function(child) if not busy then remember(child); schedule() end end))
+	jan:Add(page.ChildRemoved:Connect(schedule))
+	jan:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(schedule))
+	jan:Add(GlobalScale:GetPropertyChangedSignal("Scale"):Connect(schedule))
+	jan:Add(layout.Destroying:Connect(stop))
+	jan:Add(page.Destroying:Connect(stop))
+	jan:Add(function()
+		stopped = true
+		window._responsivePages[page] = nil
+		for child, record in pairs(entries) do forget(child, record) end
+	end)
+	window._responsivePages[page] = schedule
+	schedule()
+end
+
 function Window:AddTab(nameOrOpts)
 	local opts = type(nameOrOpts) == "table" and nameOrOpts or { Name = nameOrOpts }
 	local name = opts.Name or opts.Title or "Tab"
@@ -7483,6 +7867,34 @@ function Window:AddTab(nameOrOpts)
 	textLabel.ZIndex = Z.Content + 1
 	textLabel.Parent = row
 	if opts.NameKey or opts.TitleKey then VVindUI:Localize(textLabel, opts.NameKey or opts.TitleKey) end
+	local function fitTabLabel()
+		local compact = self._layoutMode == "Compact"
+		if not compact then
+			textLabel.TextSize = 14
+			textLabel.TextWrapped = false
+			textLabel.TextTruncate = Enum.TextTruncate.AtEnd
+			textLabel.Size = UDim2.new(1, hasIcon and -26 or 0, 1, 0)
+			return
+		end
+		local width = row.AbsoluteSize.X / GetUIScale() - 13 - (hasIcon and 20 or 0)
+		if lockBadge then width -= 8 end
+		width = math.max(1, math.floor(width))
+		local size = 12
+		while size > 10 and MeasureText(textLabel.Text, size, 10000) > width do size -= 1 end
+		textLabel.TextSize = size
+		textLabel.TextWrapped = MeasureText(textLabel.Text, size, 10000) > width
+		textLabel.TextTruncate = Enum.TextTruncate.None
+		textLabel.Size = UDim2.fromOffset(width, 28)
+	end
+	Private.BindDensity(self, tabButton, function(compact)
+		tabButton.Size = UDim2.new(1, 0, 0, compact and 28 or 34)
+		rowPad.PaddingLeft, rowPad.PaddingRight = UDim.new(0, compact and 7 or 12), UDim.new(0, compact and 6 or 12)
+		rowLayout.Padding = UDim.new(0, compact and 6 or 10)
+		if iconLabel then iconLabel.Size = UDim2.fromOffset(compact and 14 or 16, compact and 14 or 16) end
+		fitTabLabel()
+	end)
+	jan:Add(row:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitTabLabel))
+	jan:Add(textLabel:GetPropertyChangedSignal("Text"):Connect(fitTabLabel))
  
 	local pageGroup = Instance.new("CanvasGroup")
 	pageGroup.Name = name .. "Group"
@@ -7520,6 +7932,7 @@ function Window:AddTab(nameOrOpts)
 	AddScrollbar(page)
 	Private.AddContentScrollThumb(page, pageLayout, pageGroup, jan)
 	Private.AddEmptyState(page, pageGroup, jan)
+	Private.AttachResponsivePage(self, page, pageLayout, pagePad, opts)
  
 	local tabObj = setmetatable({
 		Name      = name,
@@ -8040,7 +8453,7 @@ function Window:SelectTab(nameOrIndex)
 end
  
 function Window:_RegisterSearchable(tabObj, title, instance)
-	if not title or title == "" or not instance then return end
+	if not title or title == "" or not instance or tabObj._settingsOwner then return end
 	table.insert(self._searchIndex, { title = title, instance = instance, tabObj = tabObj })
 end
  
@@ -8057,6 +8470,7 @@ function Window:_JumpToSearchable(entry)
 	local inst = entry.instance
 	if not tabObj or not inst or not inst.Parent then return end
  
+	if tabObj.Collapsed and tabObj.SetCollapsed then tabObj:SetCollapsed(false) end
 	if tabObj._parentTab then
 		tabObj._parentTab._select()
 		tabObj._parentTab:SelectSubTab(tabObj._subTabIdx)
@@ -8068,6 +8482,7 @@ function Window:_JumpToSearchable(entry)
 		if not inst.Parent then return end
 		local page = tabObj._page
 		if not page then return end
+		if tabObj.Collapsed and tabObj.SetCollapsed then tabObj:SetCollapsed(false) end
 		local targetY = math.max(
 			0,
 			(inst.AbsolutePosition.Y - page.AbsolutePosition.Y) + page.CanvasPosition.Y - 40
@@ -8548,6 +8963,24 @@ function Tab:AddSubTab(nameOrOpts)
 		jan:Add(RunService.Heartbeat:Connect(self._updateSubTabScrollbar))
  
 		self._subTabs = {}
+		function self._fitSubTabs()
+			if not self._subTabHolder or not self._subTabHolder.Parent then return end
+			local compact = self._window._layoutMode == "Compact"
+			local available = self._subTabHolder.AbsoluteSize.X / GetUIScale()
+			if available <= 0 then return end
+			local withIcons, withoutIcons = 0, 0
+			for _, tab in ipairs(self._subTabs) do
+				local width = MeasureText(tab.Label.Text, 11, 10000) + 14
+				withoutIcons += width
+				withIcons += width + (tab.Icon and 16 or 0)
+			end
+			local gaps = math.max(0, #self._subTabs - 1) * 6
+			local textOnly = compact and withIcons + gaps > available and withoutIcons + gaps <= available
+			for _, tab in ipairs(self._subTabs) do
+				if tab.Icon then tab.Icon.Visible = not textOnly end
+			end
+		end
+		jan:Add(self._subTabHolder:GetPropertyChangedSignal("AbsoluteSize"):Connect(self._fitSubTabs))
  
 		function self._syncSubIndicator(animated)
 			local sel = self._subTabs and self._subTabs[self.SelectedSubTab]
@@ -8557,9 +8990,10 @@ function Tab:AddSubTab(nameOrOpts)
 			local relX = (sel.Button.AbsolutePosition.X - holder.AbsolutePosition.X) / s
 			local w = sel.Button.AbsoluteSize.X / s
 			if w <= 0 then return end
+			local compact = self._window._layoutMode == "Compact"
 			local goal = {
-				Position = UDim2.fromOffset(math.round(relX), 4),
-				Size = UDim2.fromOffset(math.round(w), 32),
+				Position = UDim2.fromOffset(math.round(relX), compact and 2 or 4),
+				Size = UDim2.fromOffset(math.round(w), compact and 26 or 32),
 				BackgroundTransparency = 0.86,
 			}
 			if animated then
@@ -8571,6 +9005,20 @@ function Tab:AddSubTab(nameOrOpts)
 			end
 		end
  
+		Private.BindDensity(self._window, self._subTabHolder, function(compact)
+			local barHeight = compact and 30 or 40
+			self._subTabHolder.Size = UDim2.new(1, -12, 0, barHeight)
+			self._subTabHolder.Position = UDim2.fromOffset(2, compact and 3 or 6)
+			self._subTabIndicatorLayer.Position = self._subTabHolder.Position
+			self._subTabIndicatorLayer.Size = self._subTabHolder.Size
+			self._subTabBody.Position = UDim2.fromOffset(2, compact and 39 or 56)
+			self._subTabBody.Size = UDim2.new(1, -4, 1, compact and -43 or -62)
+			self._subTabScrollTrack.Position = UDim2.new(0, 2, 0, compact and 34 or 48)
+			sl.Padding = UDim.new(0, compact and 6 or 6)
+			self._subTabScrollTrack.Size = UDim2.new(1, -12, 0, compact and 2 or 3)
+			self._fitSubTabs()
+			self._syncSubIndicator(false)
+		end)
 		jan:Add(self._subTabHolder:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
 			self._syncSubIndicator(false)
 			self._updateSubTabScrollbar()
@@ -8629,6 +9077,15 @@ function Tab:AddSubTab(nameOrOpts)
 	lbl.ZIndex = Z.Content + 1
 	lbl.Parent = btn
 	if opts.NameKey then VVindUI:Localize(lbl, opts.NameKey) end
+	Private.BindDensity(self._window, btn, function(compact)
+		local h = compact and 26 or 32
+		btn.Size = UDim2.fromOffset(0, h)
+		lbl.Size = UDim2.new(0, 0, 0, h)
+		lbl.TextSize = compact and 11 or 13
+		bpad.PaddingLeft, bpad.PaddingRight = UDim.new(0, compact and 7 or 12), UDim.new(0, compact and 7 or 12)
+		bl.Padding = UDim.new(0, compact and 4 or 6)
+		if ic then ic.Size = UDim2.fromOffset(compact and 12 or 16, compact and 12 or 16) end
+	end)
  
 	local group = Instance.new("Frame")
 	group.Name = title .. "Group"
@@ -8665,6 +9122,7 @@ function Tab:AddSubTab(nameOrOpts)
 	AddScrollbar(container)
 	Private.AddContentScrollThumb(container, clayout, group, jan)
 	Private.AddEmptyState(container, group, jan)
+	if self._parentTab or self._select then Private.AttachResponsivePage(self._window, container, clayout, cpad, opts) end
  
 	local sub = setmetatable({
 		Name           = title,
@@ -8683,6 +9141,8 @@ function Tab:AddSubTab(nameOrOpts)
 	}, Tab)
  
 	self._subTabs[idx] = sub
+	jan:Add(lbl:GetPropertyChangedSignal("Text"):Connect(self._fitSubTabs))
+	self._fitSubTabs()
  
 	jan:Add(btn:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
 		if self.SelectedSubTab == idx then
@@ -9158,6 +9618,7 @@ function Tab:AddLabel(textOrOptions)
 	label.Parent = self._page
 	if opts.TextKey then VVindUI:Localize(label, opts.TextKey) end
 	if typeof(opts.Color) == "Color3" then label:SetAttribute("VVindThemeColorExempt", true) end
+	Private.DensityProps(self._window, label, {TextSize = 13, Size = UDim2.new(1, 0, 0, 16)}, {TextSize = 11, Size = UDim2.new(1, 0, 0, 15)})
 	local function set(value)
 		if type(value) == "table" then
 			if value.Text ~= nil then label.Text = tostring(value.Text) end
@@ -9203,6 +9664,8 @@ function Tab:AddSection(textOrOpts, maybeIcon)
 	holder.Parent = self._page
 	holder:SetAttribute("VVindInterfacePanel", true)
 	if windowId then holder:SetAttribute("VVindWindowId", windowId) end
+	if opts.FullWidth or opts.Side == "full" then holder:SetAttribute("VVindFullWidth", true) end
+	if opts.Side == "left" or opts.Side == "right" then holder:SetAttribute("VVindColumnSide", opts.Side) end
 	Corner(holder, VVindUI.Theme.CornerRadiusSm)
 	Stroke(holder, VVindUI.Theme.Border, 1, 0.92)
 
@@ -9320,6 +9783,7 @@ function Tab:AddSection(textOrOpts, maybeIcon)
 		_parentTab = self._parentTab,
 		_parentTabName = self._parentTabName,
 		_subTabIdx = self._subTabIdx,
+		_settingsOwner = self._settingsOwner,
 		Collapsed = collapsed,
 		Set = function(_, value) label.Text = string.upper(tostring(value or "")) end,
 		SetColumn = function(self, index)
@@ -9333,7 +9797,7 @@ function Tab:AddSection(textOrOpts, maybeIcon)
 			body.Visible = not self.Collapsed
 			if self.Collapsed then
 				holder.AutomaticSize = Enum.AutomaticSize.None
-				holder.Size = UDim2.new(1, 0, 0, 38)
+				holder.Size = UDim2.new(1, 0, 0, Private.Compact(holder) and 28 or 38)
 			else
 				holder.AutomaticSize = Enum.AutomaticSize.Y
 				holder.Size = UDim2.new(1, 0, 0, 0)
@@ -9353,6 +9817,20 @@ function Tab:AddSection(textOrOpts, maybeIcon)
 		end,
 	}
 	if collapsed then section:SetCollapsed(true) end
+	Private.BindDensity(self._window, holder, function(compact)
+		padding.PaddingTop = UDim.new(0, compact and 4 or 7)
+		padding.PaddingBottom = UDim.new(0, compact and 5 or 9)
+		padding.PaddingLeft, padding.PaddingRight = UDim.new(0, compact and 6 or 10), UDim.new(0, compact and 6 or 10)
+		holderLayout.Padding = UDim.new(0, compact and 4 or 7)
+		header.Size = UDim2.new(1, 0, 0, compact and 19 or 22)
+		label.Position = UDim2.fromOffset(x, compact and 2 or 4)
+		label.TextSize = compact and 11 or 12
+		for _, column in ipairs(columns) do
+			local list = column:FindFirstChildOfClass("UIListLayout")
+			if list then list.Padding = UDim.new(0, compact and 4 or 7) end
+		end
+		if section.Collapsed then section:SetCollapsed(true) end
+	end)
 	setmetatable(section, {
 		__index = function(self, key)
 			if key == "AddSection" then return nil end
@@ -10068,9 +10546,10 @@ function Tab:AddButton(opts)
 	local hasDesc = opts.Description and opts.Description ~= ""
 	local height = hasDesc and 56 or 44
 	local card = BaseCard(self._page, height)
+	Private.MarkCompactCard(card, 26 + (hasDesc and 16 or 0), 112, opts)
  
 	local textX = AddLeadingIcon(card, opts.Icon, height)
-	AddTitleDesc(card, textX, 44, opts.Text or "Button", opts.Description, height)
+	AddTitleDesc(card, textX, function() return Private.Compact(card) and 31 or 44 end, opts.Text or "Button", opts.Description, height)
 	self._window:_RegisterSearchable(self, opts.Text or "Button", card)
  
 	local chev = Instance.new("ImageLabel")
@@ -10992,9 +11471,10 @@ function Tab:AddToggle(opts)
 	local hasDesc = opts.Description and opts.Description ~= ""
 	local height = hasDesc and 56 or 44
 	local card = BaseCard(self._page, height)
+	Private.MarkCompactCard(card, 26 + (hasDesc and 16 or 0), 110, opts)
  
 	local textX = AddLeadingIcon(card, opts.Icon, height)
-	AddTitleDesc(card, textX, 66, opts.Text or "Toggle", opts.Description, height)
+	AddTitleDesc(card, textX, function() return Private.Compact(card) and (opts.Settings and 66 or 45) or (opts.Settings and 94 or 66) end, opts.Text or "Toggle", opts.Description, height)
 	self._window:_RegisterSearchable(self, opts.Text or "Toggle", card)
  
 	local switchBg = Instance.new("Frame")
@@ -11052,6 +11532,13 @@ function Tab:AddToggle(opts)
 	click.ZIndex = Z.Content + 3
 	click.Parent = card
  
+	Private.BindDensity(nil, switchBg, function(compact)
+		local reserve = opts.Settings and (compact and 28 or 30) or 0
+		switchBg.Position = UDim2.new(1, -(compact and 7 or 14) - reserve, 0.5, 0)
+		switchBg.Size = UDim2.fromOffset(compact and 32 or 40, compact and 18 or 22)
+		knob.Size = UDim2.fromOffset(compact and 12 or 16, compact and 12 or 16)
+		knob.Position = state and UDim2.new(1, compact and -15 or -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+	end)
 	local function render()
 		local anim = 0.28
 		local style, dir = Enum.EasingStyle.Quint, Enum.EasingDirection.InOut
@@ -11070,7 +11557,7 @@ function Tab:AddToggle(opts)
 		Tween(knob, {
 			BackgroundColor3 = state and VVindUI.Theme.Background or VVindUI.Theme.Text,
 			BackgroundTransparency = state and 0 or 0.06,
-			Position = state and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+			Position = state and UDim2.new(1, Private.Compact(card) and -15 or -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
 		}, anim, style, dir)
 	end
  
@@ -11112,7 +11599,7 @@ function Tab:AddToggle(opts)
 		end
 	end)
  
-	return RegisterFlag(opts, {
+	local api = RegisterFlag(opts, {
 		Instance = card,
 		Set = function(_, value, silent)
 			state = value == true
@@ -11127,6 +11614,14 @@ function Tab:AddToggle(opts)
 		OnChanged = function(_, fn) return signal.Connect(fn) end,
 		Destroy = function() signal.Clear(); card:Destroy() end,
 	}, "Toggle")
+	if opts.Settings then
+		assert(not self._settingsOwner, "Nested toggle Settings are not supported")
+		local settings = Private.CreateToggleSettings(self, card, opts)
+		api.Settings = settings
+		api.OpenSettings = function() return settings:Open() end
+		api.CloseSettings = function() settings:Close() end
+	end
+	return api
 end
  
 local ActiveSliderOwner = nil
@@ -11143,6 +11638,7 @@ function Tab:AddSlider(opts)
 	local jan = self._janitor
  
 	local card = BaseCard(self._page, hasDesc and 76 or 56)
+	Private.MarkCompactCard(card, hasDesc and 54 or 36, 145, opts)
 	local textX = AddLeadingIcon(card, opts.Icon, 24)
 	local leadingIcon = card:FindFirstChild("LeadingIcon")
 	if leadingIcon then
@@ -11228,16 +11724,39 @@ function Tab:AddSlider(opts)
 	Corner(knob, 6)
 	Stroke(knob, VVindUI.Theme.Background, 2, 0)
  
-	if hasDesc then
-		local lastW = -1
+	do
+		local lastW, lastCompact = -1, nil
 		local function relayout()
 			local w = card.AbsoluteSize.X / GetUIScale()
-			if w <= 0 or math.abs(w - lastW) < 1 then return end
-			lastW = w
-			local _, h = MeasureText(opts.Description, 12, math.max(w - textX - 14, 40))
-			card.Size = UDim2.new(1, 0, 0, math.max(76, 26 + h + 8 + 20))
+			local compact = Private.Compact(card)
+			if w <= 0 or (math.abs(w - lastW) < 1 and lastCompact == compact) then return end
+			lastW, lastCompact = w, compact
+			local left = compact and (textX == 14 and 8 or 28) or textX
+			local y = compact and 4 or 8
+			label.TextSize = compact and 12 or 14
+			if compact then Private.UpdateCardColumnWidth(card, label.Text, left, 62, 12) end
+			label.Position = UDim2.fromOffset(left, y)
+			label.Size = UDim2.new(1, -(left + (compact and 62 or 76)), 0, 18)
+			valueLabel.Position = UDim2.new(1, compact and -8 or -14, 0, y)
+			valueLabel.TextSize = compact and 12 or 13
+			if leadingIcon then leadingIcon.AnchorPoint = Vector2.zero; leadingIcon.Position = UDim2.fromOffset(compact and 8 or 14, y + 1) end
+			track.Position = UDim2.new(0, compact and 8 or 14, 1, compact and -14 or -20)
+			track.Size = UDim2.new(1, compact and -16 or -28, 0, 6)
+			local height = compact and 36 or 56
+			if descLabel then
+				descLabel.TextSize = compact and 11 or 12
+				descLabel.Position = UDim2.fromOffset(left, y + 18)
+				descLabel.Size = UDim2.new(1, -(left + (compact and 8 or 14)), 0, 14)
+				local _, h = MeasureText(descLabel.Text, descLabel.TextSize, math.max(w - left - (compact and 8 or 14), 40))
+				descLabel.Size = UDim2.new(1, -(left + (compact and 8 or 14)), 0, math.max(14, h))
+				height = math.max(compact and 54 or 76, y + 18 + h + (compact and 16 or 28))
+			end
+			card.Size = UDim2.new(1, 0, 0, height)
 		end
 		card:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
+		label:GetPropertyChangedSignal("Text"):Connect(function() lastW = -1; relayout() end)
+		if descLabel then descLabel:GetPropertyChangedSignal("Text"):Connect(function() lastW = -1; relayout() end) end
+		Private.BindDensity(nil, card, function() lastW = -1; relayout() end)
 		task.defer(relayout)
 	end
  
@@ -11320,6 +11839,7 @@ function Tab:AddSlider(opts)
 	hitBox.Size = UDim2.new(1, 8, 0, 26)
 	hitBox.ZIndex = Z.Content + 4
 	hitBox.Parent = track
+	Private.DensityProps(nil, hitBox, {Size = UDim2.new(1, 8, 0, 26)}, {Size = UDim2.new(1, 8, 0, 20)})
  
 	jan:Add(hitBox.InputBegan:Connect(function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1
@@ -11398,6 +11918,11 @@ function Private.ComputePopupPosition(window, card, w, h)
 	local cardPos = card.AbsolutePosition
  
 	local px = winPos.X + winSize.X + 12
+	if Private.ActiveSettings and card:IsDescendantOf(Private.ActiveSettings.Instance) then
+		local panel = Private.ActiveSettings.Instance
+		winPos, winSize = panel.AbsolutePosition, panel.AbsoluteSize
+		px = winPos.X + winSize.X + 8
+	end
 	if px + realW > view.X - 8 then
 		px = winPos.X - realW - 12
 	end
@@ -11825,9 +12350,10 @@ function Tab:AddDropdown(opts)
 	end
  
 	local card = BaseCard(self._page, height)
+	Private.MarkCompactCard(card, 28 + (hasDesc and 16 or 0), 172, opts)
 	local textX = AddLeadingIcon(card, opts.Icon, height)
  
-	AddTitleDesc(card, textX, 166, opts.Text or "Dropdown", opts.Description, height)
+	AddTitleDesc(card, textX, function() return Private.Compact(card) and 111 or 166 end, opts.Text or "Dropdown", opts.Description, height)
 	self._window:_RegisterSearchable(self, opts.Text or "Dropdown", card)
  
 	local valueLabel = Instance.new("TextLabel")
@@ -11854,6 +12380,10 @@ function Tab:AddDropdown(opts)
 	chevron.ZIndex = Z.Content + 1
 	chevron.Parent = card
  
+	Private.DensityProps(nil, valueLabel,
+		{Position = UDim2.new(1, -34, 0.5, 0), Size = UDim2.fromOffset(120, height), TextSize = 13},
+		{Position = UDim2.new(1, -23, 0.5, 0), Size = UDim2.fromOffset(82, 28), TextSize = 12})
+	Private.DensityProps(nil, chevron, {Position = UDim2.new(1, -14, 0.5, 0)}, {Position = UDim2.new(1, -7, 0.5, 0)})
 	local click = Instance.new("TextButton")
 	click.Text = ""
 	click.AutoButtonColor = false
@@ -12222,6 +12752,7 @@ function Tab:AddTextbox(opts)
 	local hasDesc = opts.Description and opts.Description ~= ""
 	local height = hasDesc and 56 or 44
 	local card = BaseCard(self._page, height)
+	Private.MarkCompactCard(card, 30 + (hasDesc and 16 or 0), nil, opts)
  
 	local textX = AddLeadingIcon(card, opts.Icon, height)
  
@@ -12274,8 +12805,10 @@ function Tab:AddTextbox(opts)
 	local currentPillW = pillMinW
  
 	local function resizePill(animated)
+		local compact = Private.Compact(card)
+		local pillHeight = compact and 22 or 26
 		local sample = box.Text ~= "" and box.Text or box.PlaceholderText
-		local textW = MeasureText(sample, 13, 2000)
+		local textW = MeasureText(sample, compact and 12 or 13, 2000)
 		local desiredW = iconGap + textW + rightPad
  
 		local realCardW = card.AbsoluteSize.X > 0 and card.AbsoluteSize.X or 400
@@ -12283,21 +12816,25 @@ function Tab:AddTextbox(opts)
 		local maxW = math.max(pillMinW, math.floor(cardW * 0.5))
 		local targetW = math.clamp(desiredW, pillMinW, maxW)
  
-		if math.abs(targetW - currentPillW) < 1 then return end
+		if math.abs(targetW - currentPillW) < 1 and pill.Size.Y.Offset == pillHeight then return end
 		currentPillW = targetW
 		titleReserve = targetW + 26
 		refreshTextLayout()
  
 		if animated == false then
-			pill.Size = UDim2.fromOffset(targetW, 26)
+			pill.Size = UDim2.fromOffset(targetW, pillHeight)
 		else
-			Tween(pill, { Size = UDim2.fromOffset(targetW, 26) }, 0.16,
+			Tween(pill, { Size = UDim2.fromOffset(targetW, pillHeight) }, 0.16,
 				Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 		end
 	end
  
 	box:GetPropertyChangedSignal("Text"):Connect(function() resizePill(true) end)
 	card:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() resizePill(false) end)
+	Private.BindDensity(nil, pill, function(compact)
+		box.TextSize = compact and 12 or 13
+		resizePill(false)
+	end)
 	task.defer(function() resizePill(false) end)
  
 	box.Focused:Connect(function()
@@ -12394,8 +12931,9 @@ function Tab:AddColorPicker(opts)
 	local jan = self._janitor
  
 	local card = BaseCard(self._page, height)
+	Private.MarkCompactCard(card, 28 + (hasDesc and 16 or 0), 110, opts)
 	local textX = AddLeadingIcon(card, opts.Icon, height)
-	AddTitleDesc(card, textX, 52, opts.Text or "Color", opts.Description, height)
+	AddTitleDesc(card, textX, function() return Private.Compact(card) and 37 or 52 end, opts.Text or "Color", opts.Description, height)
 	self._window:_RegisterSearchable(self, opts.Text or "Color", card)
  
 	local color = opts.Default or Color3.fromRGB(255, 255, 255)
@@ -12424,6 +12962,7 @@ function Tab:AddColorPicker(opts)
 	swatch:SetAttribute("VVindThemeExempt", true)
 	Corner(swatch, 4)
  
+	Private.DensityProps(nil, swatchHolder, {Position = UDim2.new(1, -14, 0.5, 0)}, {Position = UDim2.new(1, -7, 0.5, 0)})
 	local click = Instance.new("TextButton")
 	click.Text = ""
 	click.AutoButtonColor = false
@@ -12890,8 +13429,9 @@ function Tab:AddKeybind(opts)
 	local jan = self._janitor
 
 	local card = BaseCard(self._page, height)
+	Private.MarkCompactCard(card, 36 + (hasDesc and 16 or 0), nil, opts)
 	local textX = AddLeadingIcon(card, opts.Icon, height)
-	AddTitleDesc(card, textX, 128, opts.Text or "Keybind", opts.Description, height)
+	AddTitleDesc(card, textX, 156, opts.Text or "Keybind", opts.Description, height)
 	self._window:_RegisterSearchable(self, opts.Text or "Keybind", card)
 
 	local pill = Instance.new("Frame")
@@ -16703,6 +17243,197 @@ function Tab:AddControls(definitions)
 	return result
 end
 
+
+-- Settings controls are created once, so flags and configuration loading work even before opening the panel.
+function Private.CreateToggleSettings(owner, card, opts)
+	local window = owner._window
+	local jan = Janitor.new()
+	window._janitor:Add(jan)
+	local panel = Instance.new("Frame")
+	panel.Name = "ToggleSettings"
+	panel.BackgroundColor3 = VVindUI.Theme.Background
+	panel.BackgroundTransparency = 0.06
+	panel.BorderSizePixel = 0
+	panel.Visible = false
+	panel.Active = true
+	panel.ClipsDescendants = true
+	panel.ZIndex = Z.Popup - 5
+	panel.Size = UDim2.fromOffset(280, 200)
+	panel:SetAttribute("VVindWindowId", window._id)
+	panel.Parent = VVindUI._Root
+	Corner(panel, 10)
+	Stroke(panel, VVindUI.Theme.Border, 1, 0.5)
+	jan:Add(panel)
+	local button = Instance.new("TextButton")
+	button.Name = "ToggleSettingsButton"
+	button.Text = "⋯"
+	button.TextSize = 21
+	button.FontFace = VVindUI.Theme.Font
+	button.TextColor3 = VVindUI.Theme.TextDim
+	button.BackgroundTransparency = 1
+	button.AutoButtonColor = false
+	button.AnchorPoint = Vector2.new(1, 0.5)
+	button.Size = UDim2.fromOffset(27, 27)
+	button.ZIndex = Z.Content + 5
+	button.Parent = card
+	Private.DensityProps(window, button,
+		{Position = UDim2.new(1, -7, 0.5, 0)}, {Position = UDim2.new(1, -3, 0.5, 0)})
+	local title = Instance.new("TextLabel")
+	title.Name = "SettingsTitle"
+	title.BackgroundTransparency = 1
+	title.FontFace = VVindUI.Theme.Font
+	title.Text = opts.Text or "Settings"
+	title.TextColor3 = VVindUI.Theme.Text
+	title.TextSize = 13
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	title.Position = UDim2.fromOffset(10, 0)
+	title.Size = UDim2.new(1, -42, 0, 31)
+	title.ZIndex = Z.Popup - 4
+	title.Parent = panel
+	if opts.TextKey then VVindUI:Localize(title, opts.TextKey) end
+	local close = Instance.new("TextButton")
+	close.Name = "CloseSettings"
+	close.Text = "×"
+	close.TextColor3 = VVindUI.Theme.TextDim
+	close.TextSize = 20
+	close.FontFace = VVindUI.Theme.Font
+	close.BackgroundTransparency = 1
+	close.AutoButtonColor = false
+	close.AnchorPoint = Vector2.new(1, 0)
+	close.Position = UDim2.new(1, -3, 0, 2)
+	close.Size = UDim2.fromOffset(28, 27)
+	close.ZIndex = Z.Popup - 3
+	close.Parent = panel
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "SettingsContent"
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.Position = UDim2.fromOffset(6, 32)
+	scroll.Size = UDim2.new(1, -12, 1, -38)
+	scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.fromOffset(0, 0)
+	scroll.ScrollBarThickness = 3
+	scroll.ScrollBarImageColor3 = VVindUI.Theme.TextDim
+	scroll.ZIndex = Z.Content
+	scroll.Parent = panel
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 3)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = scroll
+	local padding = Instance.new("UIPadding")
+	padding.PaddingRight = UDim.new(0, 5)
+	padding.PaddingBottom = UDim.new(0, 3)
+	padding.Parent = scroll
+	local tab = setmetatable({Name = opts.Text or "Settings", _page = scroll, _window = window,
+		_janitor = jan, _settingsOwner = card, _group = panel}, Tab)
+	local settings = {Instance = panel, Content = tab, Controls = {}, _open = false}
+	local backdrop, follow, destroyed
+	local function anchorVisible()
+		if window._destroyed or window._state ~= "open" or not card.Parent or not card:IsDescendantOf(window._gui) then return false end
+		local node = card
+		local pos, size = card.AbsolutePosition, card.AbsoluteSize
+		while node and node ~= window._gui do
+			if node:IsA("GuiObject") and not node.Visible then return false end
+			if node:IsA("ScrollingFrame") or (node:IsA("GuiObject") and node.ClipsDescendants) then
+				local a, b = node.AbsolutePosition, node.AbsoluteSize
+				if pos.X + size.X <= a.X or pos.X >= a.X + b.X or pos.Y + size.Y <= a.Y or pos.Y >= a.Y + b.Y then return false end
+			end
+			node = node.Parent
+		end
+		return size.X > 0 and size.Y > 0
+	end
+	local function positionPanel()
+		if not settings._open then return end
+		if not anchorVisible() then settings:Close(); return end
+		local scale = GetUIScale()
+		local view = Private.ViewportSize()
+		local width = math.max(100, math.min(tonumber(opts.SettingsWidth) or 280, (view.X - 16) / scale))
+		local height = math.max(70, math.min((list.AbsoluteContentSize.Y / scale) + 42,
+			tonumber(opts.SettingsHeight) or 320, (view.Y - 16) / scale))
+		local a, b = card.AbsolutePosition, card.AbsoluteSize
+		local x = a.X + b.X + 6
+		if x + width * scale > view.X - 8 then x = a.X - width * scale - 6 end
+		if x < 8 then x = a.X + b.X - width * scale end
+		local y = a.Y
+		x = SafeClamp(x, 8, math.max(8, view.X - width * scale - 8))
+		y = SafeClamp(y, 8, math.max(8, view.Y - height * scale - 8))
+		local targetSize, targetPos = UDim2.fromOffset(width, height), UDim2.fromOffset(math.round(x / scale), math.round(y / scale))
+		if panel.Size ~= targetSize then panel.Size = targetSize end
+		if panel.Position ~= targetPos then panel.Position = targetPos end
+	end
+	function settings:Close()
+		if not self._open then return end
+		self._open = false
+		if Private.ActiveSettings == self then
+			Private.ActiveSettings = nil
+			if ActivePopupClose then
+				local fn = ActivePopupClose
+				ActivePopupClose = nil
+				fn()
+			end
+		end
+		if follow then follow:Disconnect(); follow = nil end
+		if backdrop then backdrop:Destroy(); backdrop = nil end
+		panel.Visible = false
+	end
+	function settings:Open()
+		if destroyed or not anchorVisible() then return false end
+		if self._open then return true end
+		Private.CloseAnyOpenPopup()
+		backdrop = Private.MakePopupBackdrop(function() self:Close() end)
+		Private.ActiveSettings = self
+		self._open = true
+		panel.Visible = true
+		positionPanel()
+		follow = RunService.Heartbeat:Connect(positionPanel)
+		return true
+	end
+	function settings:AddControl(definition)
+		local control = tab:AddControl(definition)
+		table.insert(self.Controls, control)
+		return control
+	end
+	function settings:Destroy()
+		if destroyed then return end
+		destroyed = true
+		self:Close()
+		for index = #self.Controls, 1, -1 do
+			local control = self.Controls[index]
+			if control and type(control.Destroy) == "function" then pcall(control.Destroy, control) end
+		end
+		table.clear(self.Controls)
+		jan:Destroy()
+	end
+	jan:Add(button.Activated:Connect(function()
+		if settings._open then settings:Close() else settings:Open() end
+	end))
+	jan:Add(close.Activated:Connect(function() settings:Close() end))
+	jan:Add(card.Destroying:Connect(function() settings:Destroy() end))
+	jan:Add(function() settings:Close() end)
+	if type(opts.Settings) == "table" then
+		for _, definition in ipairs(opts.Settings) do settings:AddControl(definition) end
+	elseif type(opts.Settings) == "function" then
+		local builder = setmetatable({}, {__index = function(_, key)
+			if key == "AddControl" then return function(_, definition) return settings:AddControl(definition) end end
+			if key == "AddControls" then return function(_, definitions)
+				local result = {}
+				for i, definition in ipairs(definitions) do result[i] = settings:AddControl(definition) end
+				return result
+			end end
+			if type(Tab[key]) ~= "function" then return nil end
+			return function(_, ...)
+				local control = Tab[key](tab, ...)
+				if type(control) == "table" and type(control.Destroy) == "function" then table.insert(settings.Controls, control) end
+				return control
+			end
+		end})
+		local ok, err = pcall(opts.Settings, builder)
+		if not ok then settings:Destroy(); error(err, 2) end
+	end
+	return settings
+end
 
 function FloatingInternals.DestroyAllWindowJanitors()
 	local windows = table.clone(VVindUI._Windows)
